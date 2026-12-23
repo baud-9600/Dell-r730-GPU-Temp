@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/bin/sh
 
 ################################################################################
 # Dell R730 GPU Temperature-Based Fan Controller
@@ -19,10 +19,27 @@
 ################################################################################
 
 # Configuration - loaded from config.json if available, otherwise defaults
-CONFIG_FILE="/var/lib/dell_gpu_fan_control/config.json"
+is_uint() {
+    case "${1:-}" in
+        ''|*[!0-9]*) return 1 ;;
+        *) return 0 ;;
+    esac
+}
+
+is_int() {
+    case "${1:-}" in
+        ''|-) return 1 ;;
+        -*) case "${1#-}" in ''|*[!0-9]*) return 1 ;; *) return 0 ;; esac ;;
+        *[!0-9]*) return 1 ;;
+        *) return 0 ;;
+    esac
+}
+
+CONFIG_FILE="/usr/local/etc/dell-gpu-fan-control/config.json"
 
 # Defaults (used if config.json is missing or jq is not installed)
-IDRAC_HOST="192.168.1.100"
+IDRAC_HOST=""
+IPMI_INTERFACE="open"
 IDRAC_USER="root"
 IDRAC_PASS="calvin"
 TEMP_LOW=40
@@ -54,8 +71,9 @@ GPU_FAN_CRITICAL=95
 GPU_FAN_PRIORITY_MARGIN=20
 
 # Load from config.json if available
-if [ -f "$CONFIG_FILE" ] && command -v jq &> /dev/null; then
+if [ -f "$CONFIG_FILE" ] && command -v jq >/dev/null 2>&1; then
     IDRAC_HOST=$(jq -r '.idrac.host // empty' "$CONFIG_FILE" 2>/dev/null || echo "$IDRAC_HOST")
+    IPMI_INTERFACE=$(jq -r '.idrac.interface // empty' "$CONFIG_FILE" 2>/dev/null || echo "$IPMI_INTERFACE")
     IDRAC_USER=$(jq -r '.idrac.username // empty' "$CONFIG_FILE" 2>/dev/null || echo "$IDRAC_USER")
     IDRAC_PASS=$(jq -r '.idrac.password // empty' "$CONFIG_FILE" 2>/dev/null || echo "$IDRAC_PASS")
     TEMP_LOW=$(jq -r '.fan_control.temp_low // empty' "$CONFIG_FILE" 2>/dev/null || echo "$TEMP_LOW")
@@ -94,13 +112,13 @@ fi
 if [ -z "$GPU_FAN_DISPLAY" ]; then
     GPU_FAN_DISPLAY=":1"
 fi
-if ! [[ "$GPU_FAN_TARGET" =~ ^[0-9]+$ ]]; then
+if ! is_uint "$GPU_FAN_TARGET"; then
     GPU_FAN_TARGET=0
 fi
-if ! [[ "$SUSTAINED_HOT_CHECKS" =~ ^[0-9]+$ ]] || [ "$SUSTAINED_HOT_CHECKS" -lt 1 ]; then
+if ! is_uint "$SUSTAINED_HOT_CHECKS" || [ "$SUSTAINED_HOT_CHECKS" -lt 1 ]; then
     SUSTAINED_HOT_CHECKS=6
 fi
-if ! [[ "$GPU_FAN_PRIORITY_MARGIN" =~ ^[0-9]+$ ]]; then
+if ! is_uint "$GPU_FAN_PRIORITY_MARGIN"; then
     GPU_FAN_PRIORITY_MARGIN=20
 fi
 if [ "$GPU_FAN_PRIORITY_MARGIN" -lt 0 ]; then
@@ -109,12 +127,12 @@ elif [ "$GPU_FAN_PRIORITY_MARGIN" -gt 50 ]; then
     GPU_FAN_PRIORITY_MARGIN=50
 fi
 
-if ! [[ "$CHASSIS_FAN_MIN_PCT" =~ ^[0-9]+$ ]]; then CHASSIS_FAN_MIN_PCT=20; fi
-if ! [[ "$CHASSIS_FAN_LOW_PCT" =~ ^[0-9]+$ ]]; then CHASSIS_FAN_LOW_PCT=30; fi
-if ! [[ "$CHASSIS_FAN_NORMAL_PCT" =~ ^[0-9]+$ ]]; then CHASSIS_FAN_NORMAL_PCT=40; fi
-if ! [[ "$CHASSIS_FAN_WARM_PCT" =~ ^[0-9]+$ ]]; then CHASSIS_FAN_WARM_PCT=55; fi
-if ! [[ "$CHASSIS_FAN_HOT_PCT" =~ ^[0-9]+$ ]]; then CHASSIS_FAN_HOT_PCT=70; fi
-if ! [[ "$CHASSIS_FAN_CRITICAL_PCT" =~ ^[0-9]+$ ]]; then CHASSIS_FAN_CRITICAL_PCT=100; fi
+if ! is_uint "$CHASSIS_FAN_MIN_PCT"; then CHASSIS_FAN_MIN_PCT=20; fi
+if ! is_uint "$CHASSIS_FAN_LOW_PCT"; then CHASSIS_FAN_LOW_PCT=30; fi
+if ! is_uint "$CHASSIS_FAN_NORMAL_PCT"; then CHASSIS_FAN_NORMAL_PCT=40; fi
+if ! is_uint "$CHASSIS_FAN_WARM_PCT"; then CHASSIS_FAN_WARM_PCT=55; fi
+if ! is_uint "$CHASSIS_FAN_HOT_PCT"; then CHASSIS_FAN_HOT_PCT=70; fi
+if ! is_uint "$CHASSIS_FAN_CRITICAL_PCT"; then CHASSIS_FAN_CRITICAL_PCT=100; fi
 
 if [ "$CHASSIS_FAN_MIN_PCT" -lt 10 ]; then CHASSIS_FAN_MIN_PCT=10; elif [ "$CHASSIS_FAN_MIN_PCT" -gt 100 ]; then CHASSIS_FAN_MIN_PCT=100; fi
 if [ "$CHASSIS_FAN_LOW_PCT" -lt 10 ]; then CHASSIS_FAN_LOW_PCT=10; elif [ "$CHASSIS_FAN_LOW_PCT" -gt 100 ]; then CHASSIS_FAN_LOW_PCT=100; fi
@@ -148,7 +166,7 @@ FAN_MAX=$(printf "0x%02X" "$CHASSIS_FAN_CRITICAL_PCT")
 LOG_FILE="/var/log/dell_gpu_fan_control.log"
 
 # Database file for web dashboard
-DB_FILE="/var/lib/dell_gpu_fan_control/metrics.db"
+DB_FILE="/var/db/dell_gpu_fan_control/metrics.db"
 
 ################################################################################
 # Functions
@@ -156,11 +174,11 @@ DB_FILE="/var/lib/dell_gpu_fan_control/metrics.db"
 
 hex_to_dec() {
     # Convert hex fan speed (e.g. 0x28) to decimal (e.g. 40)
-    echo $((16#${1#0x}))
+    echo $(( ${1:-0} ))
 }
 
 normalize_bool() {
-    case "${1,,}" in
+    case "$(printf '%s' "${1:-}" | tr 'A-Z' 'a-z')" in
         true|1|yes|on) echo "true" ;;
         *) echo "false" ;;
     esac
@@ -168,7 +186,7 @@ normalize_bool() {
 
 clamp_percent() {
     local value=$1
-    if ! [[ "$value" =~ ^[0-9]+$ ]]; then
+    if ! is_uint "$value"; then
         echo 0
         return
     fi
@@ -208,7 +226,7 @@ find_nvidia_settings_cmd() {
     NVIDIA_SETTINGS_CMD=""
     local configured_path=""
 
-    if [ -f "$CONFIG_FILE" ] && command -v jq &> /dev/null; then
+    if [ -f "$CONFIG_FILE" ] && command -v jq >/dev/null 2>&1; then
         configured_path=$(jq -r '.external.nvidia_settings_path // empty' "$CONFIG_FILE" 2>/dev/null)
         if [ -n "$configured_path" ] && [ -x "$configured_path" ]; then
             NVIDIA_SETTINGS_CMD="$configured_path"
@@ -216,7 +234,7 @@ find_nvidia_settings_cmd() {
         fi
     fi
 
-    if command -v nvidia-settings &> /dev/null; then
+    if command -v nvidia-settings >/dev/null 2>&1; then
         NVIDIA_SETTINGS_CMD=$(command -v nvidia-settings)
         return
     fi
@@ -336,7 +354,7 @@ apply_gpu_fan_hysteresis() {
     fi
 
     # If we do not have a known current target yet, apply requested target.
-    if ! [[ "${CURRENT_GPU_FAN_TARGET:-}" =~ ^-?[0-9]+$ ]] || [ "$CURRENT_GPU_FAN_TARGET" -lt 0 ]; then
+    if ! is_int "${CURRENT_GPU_FAN_TARGET:-}" || [ "${CURRENT_GPU_FAN_TARGET:-0}" -lt 0 ]; then
         pending_gpu_decrease_pct=""
         gpu_decrease_pending_since=0
         echo "$requested_pct"
@@ -516,7 +534,7 @@ log_fan_event() {
     local fan_speed_hex=$3
     local details=$4
     # Escape single quotes for SQL safety
-    details=${details//\'/\'\'}
+    details=$(printf '%s' "$details" | sed "s/'/''/g")
     local fan_speed_dec=$(hex_to_dec "$fan_speed_hex")
     
     write_db_sql "INSERT INTO fan_events (timestamp, event_type, temperature, fan_speed, details) VALUES ($timestamp, '$event_type', $temperature, $fan_speed_dec, '$details');"
@@ -541,7 +559,7 @@ log_message() {
 
 resolve_gpu_index() {
     # Select the GPU index to monitor (preferred: configured index, then name match, then 0)
-    if [ -n "$GPU_INDEX" ] && [[ "$GPU_INDEX" =~ ^[0-9]+$ ]]; then
+    if [ -n "$GPU_INDEX" ] && is_uint "$GPU_INDEX"; then
         log_message "Using configured GPU index: $GPU_INDEX"
         return
     fi
@@ -603,7 +621,11 @@ get_max_temp() {
     # This is what we'll use for fan control decisions
     local temps="$1"
     # Use read for efficiency instead of awk subshells
-    read -r gpu_temp hotspot_temp memory_temp gpu_fan_pct <<< "$temps"
+    set -- $temps
+    gpu_temp=${1:-}
+    hotspot_temp=${2:-}
+    memory_temp=${3:-}
+    gpu_fan_pct=${4:-}
     
     # Find maximum
     local max_temp=$gpu_temp
@@ -617,13 +639,20 @@ get_max_temp() {
     echo "$max_temp"
 }
 
+ipmi_raw() {
+    if [ "${IPMI_INTERFACE:-open}" = "open" ] || [ -z "${IDRAC_HOST:-}" ] || [ "$IDRAC_HOST" = "local" ]; then
+        ipmitool -I open raw "$@"
+    else
+        ipmitool -I lanplus -H "$IDRAC_HOST" -U "$IDRAC_USER" -P "$IDRAC_PASS" raw "$@"
+    fi
+}
+
 set_fan_speed() {
     local speed_hex=$1
     local speed_percent=$(hex_to_dec "$speed_hex")
     
     # Command to set manual fan speed
-    ipmitool -I lanplus -H "$IDRAC_HOST" -U "$IDRAC_USER" -P "$IDRAC_PASS" \
-        raw 0x30 0x30 0x02 0xff "$speed_hex" >/dev/null 2>&1
+    ipmi_raw 0x30 0x30 0x02 0xff "$speed_hex" >/dev/null 2>&1
     
     if [ $? -eq 0 ]; then
         log_message "Fan speed set to ${speed_percent}% (${speed_hex})"
@@ -636,8 +665,7 @@ set_fan_speed() {
 
 enable_manual_fan_control() {
     # Enable manual fan control mode
-    ipmitool -I lanplus -H "$IDRAC_HOST" -U "$IDRAC_USER" -P "$IDRAC_PASS" \
-        raw 0x30 0x30 0x01 0x00 >/dev/null 2>&1
+    ipmi_raw 0x30 0x30 0x01 0x00 >/dev/null 2>&1
     
     if [ $? -eq 0 ]; then
         log_message "Manual fan control enabled"
@@ -650,8 +678,7 @@ enable_manual_fan_control() {
 
 disable_manual_fan_control() {
     # Restore automatic fan control
-    ipmitool -I lanplus -H "$IDRAC_HOST" -U "$IDRAC_USER" -P "$IDRAC_PASS" \
-        raw 0x30 0x30 0x01 0x01 >/dev/null 2>&1
+    ipmi_raw 0x30 0x30 0x01 0x01 >/dev/null 2>&1
     
     if [ $? -eq 0 ]; then
         log_message "Automatic fan control restored"
@@ -664,8 +691,7 @@ disable_manual_fan_control() {
 
 disable_third_party_pcie_response() {
     # Disable Dell's aggressive third-party PCIe card cooling
-    ipmitool -I lanplus -H "$IDRAC_HOST" -U "$IDRAC_USER" -P "$IDRAC_PASS" \
-        raw 0x30 0xce 0x00 0x16 0x05 0x00 0x00 0x00 0x05 0x00 0x01 0x00 0x00 >/dev/null 2>&1
+    ipmi_raw 0x30 0xce 0x00 0x16 0x05 0x00 0x00 0x00 0x05 0x00 0x01 0x00 0x00 >/dev/null 2>&1
     
     if [ $? -eq 0 ]; then
         log_message "Third-party PCIe cooling response disabled"
@@ -865,7 +891,7 @@ log_message "=========================================="
 NVIDIA_CMD=""
 
 # 1. Try config.json first
-if [ -f "$CONFIG_FILE" ] && command -v jq &> /dev/null; then
+if [ -f "$CONFIG_FILE" ] && command -v jq >/dev/null 2>&1; then
     CONFIG_PATH=$(jq -r '.external.nvidia_cmd_path // empty' "$CONFIG_FILE" 2>/dev/null)
     if [ -z "$CONFIG_PATH" ]; then
         CONFIG_PATH=$(jq -r '.external.nvidia_smi_path // empty' "$CONFIG_FILE" 2>/dev/null)
@@ -877,10 +903,10 @@ if [ -f "$CONFIG_FILE" ] && command -v jq &> /dev/null; then
 fi
 
 # 2. Try default PATH (nvidia-rmi first for compatibility, then nvidia-smi)
-if [ -z "$NVIDIA_CMD" ] && command -v nvidia-rmi &> /dev/null; then
+if [ -z "$NVIDIA_CMD" ] && command -v nvidia-rmi >/dev/null 2>&1; then
     NVIDIA_CMD=$(command -v nvidia-rmi)
 fi
-if [ -z "$NVIDIA_CMD" ] && command -v nvidia-smi &> /dev/null; then
+if [ -z "$NVIDIA_CMD" ] && command -v nvidia-smi >/dev/null 2>&1; then
     NVIDIA_CMD=$(command -v nvidia-smi)
 fi
 
@@ -908,13 +934,13 @@ resolve_gpu_index
 init_gpu_fan_control
 
 # Check if ipmitool is available
-if ! command -v ipmitool &> /dev/null; then
+if ! command -v ipmitool >/dev/null 2>&1; then
     log_message "ERROR: ipmitool not found. Please install ipmitool."
     exit 1
 fi
 
 # Check if sqlite3 is available
-if ! command -v sqlite3 &> /dev/null; then
+if ! command -v sqlite3 >/dev/null 2>&1; then
     log_message "WARNING: sqlite3 not found. Web dashboard will not work. Install with: apt-get install sqlite3"
     DB_FILE=""  # Disable database logging
 else
@@ -947,6 +973,9 @@ else
 fi
 log_message "Sustained heat policy: if max temp stays >= ${TEMP_HOT}C for ${SUSTAINED_HOT_CHECKS} checks, enforce higher cooling"
 current_fan_speed=""
+if set_fan_speed "$FAN_MIN"; then
+    current_fan_speed=$FAN_MIN
+fi
 pending_decrease_speed=""
 decrease_pending_since=0
 hot_streak_count=0
@@ -960,7 +989,11 @@ STATS_REPORT_INTERVAL=3600  # Report statistics every hour
 while true; do
     # Get current GPU temperatures from all sensors
     metrics=$(get_gpu_metrics)
-    read -r gpu_temp hotspot_temp memory_temp gpu_fan_pct <<< "$metrics"
+    set -- $metrics
+        gpu_temp=${1:-}
+        hotspot_temp=${2:-}
+        memory_temp=${3:-}
+        gpu_fan_pct=${4:-}
     
     if [ "$gpu_temp" -eq -1 ]; then
         log_message "ERROR: Could not read GPU temperature. Restoring automatic control."
@@ -997,7 +1030,9 @@ while true; do
     target_fan_speed=$(calculate_fan_speed_target "$max_temp" "$gpu_fan_pct" "$target_gpu_fan_pct")
 
     if [ "${GPU_FAN_CONTROL_READY:-0}" -eq 1 ]; then
-        read -r target_gpu_fan_pct target_fan_speed <<< "$(enforce_gpu_priority_policy "$max_temp" "$target_gpu_fan_pct" "$target_fan_speed")"
+        set -- $(enforce_gpu_priority_policy "$max_temp" "$target_gpu_fan_pct" "$target_fan_speed")
+        target_gpu_fan_pct=$1
+        target_fan_speed=$2
     fi
 
     # Layer 3: sustained-heat safety override.

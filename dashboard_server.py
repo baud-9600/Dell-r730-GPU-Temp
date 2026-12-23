@@ -22,12 +22,12 @@ import io
 from datetime import datetime, timedelta
 from functools import wraps
 
-app = Flask(__name__)
+app = Flask(__name__, template_folder=os.path.join(os.path.dirname(os.path.abspath(__file__)), 'templates'))
 
 # Paths
-CONFIG_DIR = '/var/lib/dell_gpu_fan_control'
+CONFIG_DIR = '/usr/local/etc/dell-gpu-fan-control'
 CONFIG_PATH = os.path.join(CONFIG_DIR, 'config.json')
-DB_PATH = os.path.join(CONFIG_DIR, 'metrics.db')
+DB_PATH = '/var/db/dell_gpu_fan_control/metrics.db'
 LOG_PATH = '/var/log/dell_gpu_fan_control.log'
 PORT = 8080
 HOST = '0.0.0.0'  # Listen on all interfaces by default
@@ -39,7 +39,8 @@ DEFAULT_CONFIG = {
         'password_hash': hashlib.sha256(b'changeme').hexdigest()
     },
     'idrac': {
-        'host': '192.168.1.100',
+        'host': '',
+        'interface': 'open',
         'username': 'root',
         'password': 'calvin'
     },

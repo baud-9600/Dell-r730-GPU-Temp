@@ -1,0 +1,45 @@
+{
+  "dashboard": {
+    "username": "admin",
+    "port": 8090
+  },
+  "idrac": {
+    "host": "",
+    "interface": "open",
+    "username": "",
+    "password": ""
+  },
+  "fan_control": {
+    "temp_low": 40,
+    "temp_normal": 50,
+    "temp_warm": 60,
+    "temp_hot": 70,
+    "temp_critical": 80,
+    "chassis_fan_min": 20,
+    "chassis_fan_low": 25,
+    "chassis_fan_normal": 30,
+    "chassis_fan_warm": 35,
+    "chassis_fan_hot": 40,
+    "chassis_fan_critical": 50,
+    "check_interval": 5,
+    "rampdown_delay": 20,
+    "sustained_hot_checks": 6
+  },
+  "external": {
+    "nvidia_smi_path": "",
+    "nvidia_settings_path": "",
+    "gpu_name": "Tesla P100",
+    "gpu_index": "",
+    "gpu_fan_control_enabled": false,
+    "gpu_fan_display": ":1",
+    "gpu_fan_xauthority": "",
+    "gpu_fan_target": 0,
+    "gpu_fan_min": 35,
+    "gpu_fan_low": 45,
+    "gpu_fan_normal": 55,
+    "gpu_fan_warm": 65,
+    "gpu_fan_hot": 80,
+    "gpu_fan_critical": 95,
+    "gpu_fan_priority_margin": 20
+  }
+}

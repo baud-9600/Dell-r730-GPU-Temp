@@ -1,0 +1,28 @@
+#!/bin/sh
+# PROVIDE: dell_gpu_dashboard
+# REQUIRE: NETWORKING
+# KEYWORD: shutdown
+#
+# Flask dashboard for /usr/local/dell-gpu-fan-control.
+
+. /etc/rc.subr
+
+name=dell_gpu_dashboard
+rcvar=dell_gpu_dashboard_enable
+load_rc_config "$name"
+
+: ${dell_gpu_dashboard_enable:="NO"}
+: ${dell_gpu_dashboard_script:="/usr/local/dell-gpu-fan-control/dashboard_server.py"}
+: ${dell_gpu_dashboard_python:="/usr/local/bin/python3.12"}
+: ${dell_gpu_dashboard_logfile:="/var/log/dell_gpu_dashboard.log"}
+
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+
+pidfile="/var/run/${name}.pid"
+procname="${dell_gpu_dashboard_python}"
+command="/usr/sbin/daemon"
+command_args="-f -p ${pidfile} -o ${dell_gpu_dashboard_logfile} ${dell_gpu_dashboard_python} ${dell_gpu_dashboard_script}"
+required_files="${dell_gpu_dashboard_script}"
+
+run_rc_command "$1"

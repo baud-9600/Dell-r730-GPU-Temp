@@ -1,0 +1,28 @@
+#!/bin/sh
+# PROVIDE: dell_gpu_fan_control
+# REQUIRE: NETWORKING
+# KEYWORD: shutdown
+#
+# Local-IPMI Dell R730 GPU fan controller. Configuration lives in
+# /usr/local/etc/dell-gpu-fan-control/config.json.
+
+. /etc/rc.subr
+
+name=dell_gpu_fan_control
+rcvar=dell_gpu_fan_control_enable
+load_rc_config "$name"
+
+: ${dell_gpu_fan_control_enable:="NO"}
+: ${dell_gpu_fan_control_script:="/usr/local/dell-gpu-fan-control/dell_gpu_fan_control.sh"}
+: ${dell_gpu_fan_control_logfile:="/var/log/dell_gpu_fan_control.log"}
+
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+
+pidfile="/var/run/${name}.pid"
+procname="/bin/sh"
+command="/usr/sbin/daemon"
+command_args="-f -p ${pidfile} ${dell_gpu_fan_control_script}"
+required_files="${dell_gpu_fan_control_script}"
+
+run_rc_command "$1"
